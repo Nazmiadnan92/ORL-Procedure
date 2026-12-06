@@ -5,8 +5,10 @@ select set_config('orl.test.procedures', (select array_agg(id)::text from public
 
 do $$
 begin
-  assert (select count(*) from public.procedures) = 49, 'Expected 49 procedures';
+  assert (select count(*) from public.procedures) = 51, 'Expected 51 procedures including archived options';
   assert (select count(*) from public.procedures where uses_bed) = 2, 'Bed flags';
+  assert exists (select 1 from public.procedures where name='Grommet Insertion/Removal' and not active), 'Legacy combined category retained';
+  assert (select count(*) from public.procedures where active and name in ('Myringotomy Only','Myringotomy & Grommet Insertion (M&G)','Grommet Removal','Myringoplasty')) = 4, 'Separate active myringotomy and grommet categories';
   assert (select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace
     where n.nspname='public' and c.relkind='r' and c.relrowsecurity) = 4, 'RLS on all four tables';
   assert (public.malaysia_today_start() at time zone 'Asia/Kuala_Lumpur')::time = '00:00'::time, 'Malaysia midnight';
@@ -17,7 +19,7 @@ do $$
 declare v_id uuid; v_ids uuid[] := current_setting('orl.test.procedures')::uuid[];
 begin
   assert not public.is_admin(), 'Anonymous is not admin';
-  assert (select count(*) from public.procedure_catalog())=49, 'Public catalog';
+  assert (select count(*) from public.procedure_catalog())=50, 'Public active catalog';
   v_id := public.create_booking('00000000-0000-4000-a000-000000000101', 'Dr. TEST', 'REKAAN PHASE1',
     'Gen ORL', v_ids, array['Ear','Throat'], 'Ward', 'Temporary integration test');
   assert v_id='00000000-0000-4000-a000-000000000101'::uuid, 'Create booking';
