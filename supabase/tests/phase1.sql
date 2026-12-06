@@ -45,7 +45,7 @@ begin
     raise exception 'Anonymous direct update accepted';
   exception when insufficient_privilege then null; end;
   begin
-    perform public.update_booking(v_id,1,null,null,'DONE');
+    perform public.update_booking(v_id,1,p_status => 'DONE');
     raise exception 'Anonymous admin RPC accepted';
   exception when insufficient_privilege then null; end;
   begin
@@ -85,7 +85,7 @@ set local role authenticated;
 do $$ begin
   assert not public.is_admin(), 'Other signed-in identities are not Admin';
   begin
-    perform public.update_booking('00000000-0000-4000-a000-000000000101',1,null,null,'DONE');
+    perform public.update_booking('00000000-0000-4000-a000-000000000101',1,p_status => 'DONE');
     raise exception 'Non-admin edit accepted';
   exception when insufficient_privilege then null; end;
 end $$;
@@ -99,16 +99,16 @@ declare v_id uuid := '00000000-0000-4000-a000-000000000101'; v_revision integer;
 begin
   assert public.is_admin(), 'Whitelisted Admin recognized';
   assert exists(select 1 from public.bookings where id='00000000-0000-4000-a000-000000000103'), 'Admin can read historical records';
-  v_revision := public.update_booking(v_id,1,array[(select id from public.procedures where name='EUM')],'Admin test note','READY');
+  v_revision := public.update_booking(v_id,1,array[(select id from public.procedures where name='EUM')],'Admin test note',p_status => 'READY');
   assert v_revision=2, 'Revision increments';
   assert (select notes='Admin test note' and status='READY' and doctor='Dr. TEST' and patient_name='REKAAN PHASE1' from public.bookings where id=v_id), 'Only editable fields changed';
   assert (select count(*) from public.booking_procedures where booking_id=v_id)=1, 'Procedure edit';
   begin
-    perform public.update_booking(v_id,1,null,null,'DONE');
+    perform public.update_booking(v_id,1,p_status => 'DONE');
     raise exception 'Stale edit accepted';
-  exception when serialization_failure then null; end;
+  exception when sqlstate 'PT409' then null; end;
   begin
-    perform public.update_booking(v_id,2,array[(select id from public.procedures where name='Blood Taking')],null,'INVALID');
+    perform public.update_booking(v_id,2,array[(select id from public.procedures where name='Blood Taking')],null,p_status => 'INVALID');
     raise exception 'Invalid status accepted';
   exception when check_violation then null; end;
   assert exists(select 1 from public.booking_procedures where booking_id=v_id and procedure_id=(select id from public.procedures where name='EUM')), 'Failed multi-field edit rolls back procedures';
@@ -116,6 +116,10 @@ begin
     update public.bookings set doctor='ALTERED' where id=v_id;
     raise exception 'Direct original-field edit accepted';
   exception when insufficient_privilege then null; end;
+  begin
+    perform public.delete_booking(v_id,1);
+    raise exception 'Stale delete accepted';
+  exception when sqlstate 'PT409' then null; end;
   perform public.delete_booking(v_id,2);
   assert not exists(select 1 from public.bookings where id=v_id), 'Deleted booking hidden';
 end $$;
