@@ -957,6 +957,76 @@ h1 {
   overflow-x: auto;
 }
 
+.booking-status-groups {
+  display: grid;
+  gap: 14px;
+  padding: 12px;
+  background: #f7f9f8;
+}
+
+.booking-status-group {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: white;
+}
+
+.booking-status-heading {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 9px 9px 0 0;
+  background: #edf0f0;
+  color: #576366;
+  font-size: 0.86rem;
+  font-weight: 800;
+  letter-spacing: 0.025em;
+}
+
+.group-ready .booking-status-heading { background: #e5f5ea; color: var(--green); }
+.group-done .booking-status-heading { background: #f0e8f8; color: var(--purple); }
+.group-cancel .booking-status-heading { background: #fbe6e8; color: var(--red); }
+
+.booking-status-count {
+  min-width: 25px;
+  padding: 3px 7px;
+  border: 1px solid currentColor;
+  border-radius: 99px;
+  background: rgb(255 255 255 / 65%);
+  font-size: 0.74rem;
+  text-align: center;
+}
+
+details.booking-status-group > summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+details.booking-status-group > summary::-webkit-details-marker { display: none; }
+
+details.booking-status-group > summary::after {
+  width: 8px;
+  height: 8px;
+  margin-left: auto;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  content: "";
+  transform: rotate(-45deg);
+}
+
+details.booking-status-group[open] > summary::after { transform: rotate(45deg); }
+details.booking-status-group:not([open]) > summary { border-radius: 9px; }
+
+.booking-status-empty {
+  margin: 0;
+  padding: 12px;
+  color: var(--muted);
+  font-size: 0.8rem;
+  text-align: center;
+}
+
 .staff-booking-table {
   min-width: 0;
   table-layout: fixed;
@@ -2353,6 +2423,10 @@ tr.row-ward-bed td.procedure-cell,
     padding: 12px;
     background: #f7f9f8;
   }
+
+  #admin-booking-groups { padding: 0; }
+
+  .booking-status-group .admin-table { padding: 8px; }
 
   .admin-table,
   .admin-table tbody,

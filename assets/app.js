@@ -22,6 +22,8 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
 });
 
 const LIVE_REFRESH_DELAY = 900;
+const STAFF_STATUS_ORDER = ["READY", "NEW", "DONE"];
+const ADMIN_STATUS_ORDER = ["NEW", "READY", "DONE", "CANCEL"];
 
 const state = {
   activeView: "booking",
@@ -83,8 +85,7 @@ const elements = {
   emptyState: document.querySelector("#empty-state"),
   noResultsState: document.querySelector("#no-results-state"),
   bookingResults: document.querySelector("#booking-results"),
-  tableBody: document.querySelector("#booking-table-body"),
-  bookingCards: document.querySelector("#booking-cards"),
+  staffGroupTemplate: document.querySelector("#staff-booking-group-template"),
   bookingSearch: document.querySelector("#booking-search"),
   filterButtons: document.querySelectorAll("[data-filter]"),
   refreshButton: document.querySelector("#refresh-button"),
@@ -121,7 +122,8 @@ const elements = {
   adminEmpty: document.querySelector("#admin-empty"),
   adminNoResults: document.querySelector("#admin-no-results"),
   adminResults: document.querySelector("#admin-results"),
-  adminTableBody: document.querySelector("#admin-table-body"),
+  adminGroupsRoot: document.querySelector("#admin-booking-groups"),
+  adminGroupTemplate: document.querySelector("#admin-booking-group-template"),
   adminPagePrevious: document.querySelector("#admin-page-previous"),
   adminPageNext: document.querySelector("#admin-page-next"),
   adminPageInfo: document.querySelector("#admin-page-info"),
@@ -151,6 +153,51 @@ const elements = {
   subspecialtyStatsBody: document.querySelector("#subspecialty-stats-body"),
   procedureStatsList: document.querySelector("#procedure-stats-list"),
 };
+
+const staffGroups = createStatusGroups(elements.bookingResults, elements.staffGroupTemplate, STAFF_STATUS_ORDER);
+const adminGroups = createStatusGroups(elements.adminGroupsRoot, elements.adminGroupTemplate, ADMIN_STATUS_ORDER);
+
+function createStatusGroups(container, template, order) {
+  const groups = new Map();
+  for (const status of order) {
+    const collapsible = status === "DONE" || status === "CANCEL";
+    const section = document.createElement(collapsible ? "details" : "section");
+    section.className = `booking-status-group group-${status.toLowerCase()}`;
+    section.dataset.status = status;
+    if (collapsible) section.open = true;
+
+    const heading = document.createElement(collapsible ? "summary" : "h2");
+    heading.className = "booking-status-heading";
+    const title = document.createElement("span");
+    title.className = "booking-status-title";
+    title.textContent = status;
+    const count = document.createElement("span");
+    count.className = "booking-status-count";
+    count.textContent = "0";
+    count.setAttribute("aria-label", "0 bookings displayed");
+    heading.append(title, count);
+
+    const content = document.createElement("div");
+    content.append(template.content.cloneNode(true));
+    const body = content.querySelector("tbody");
+    const cards = content.querySelector(".booking-cards");
+    const empty = document.createElement("p");
+    empty.className = "booking-status-empty";
+    empty.textContent = `No ${status.toLowerCase()} bookings`;
+    section.append(heading, content, empty);
+    container.append(section);
+    groups.set(status, { section, count, content, body, cards, empty });
+    setGroupCount(groups.get(status), 0);
+  }
+  return groups;
+}
+
+function setGroupCount(group, count) {
+  group.count.textContent = String(count);
+  group.count.setAttribute("aria-label", `${count} bookings displayed`);
+  group.content.hidden = count === 0;
+  group.empty.hidden = count !== 0;
+}
 
 function setView(viewName, updateHistory = true, loadList = true) {
   const resolved = ["booking", "list", "admin"].includes(viewName) ? viewName : "booking";
@@ -404,7 +451,7 @@ async function fetchBookings({ silent = false } = {}) {
     return;
   }
 
-  state.bookings = (data ?? []).map(normalizeBooking);
+  state.bookings = (data ?? []).filter((record) => STAFF_STATUS_ORDER.includes(record.status)).map(normalizeBooking);
   state.listLoaded = true;
   updateSummary();
   renderBookings();
@@ -442,8 +489,12 @@ function renderBookings() {
   }
 
   showListState("results");
-  elements.tableBody.replaceChildren(...filtered.map(createTableRow));
-  elements.bookingCards.replaceChildren(...filtered.map(createBookingCard));
+  for (const [status, group] of staffGroups) {
+    const bookings = filtered.filter((booking) => booking.status === status);
+    group.body.replaceChildren(...bookings.map(createTableRow));
+    group.cards.replaceChildren(...bookings.map(createBookingCard));
+    setGroupCount(group, bookings.length);
+  }
 }
 
 function createTagList(values) {
@@ -921,8 +972,30 @@ function renderAdminBookings() {
   }
 
   showAdminState("results");
-  elements.adminTableBody.replaceChildren(...state.adminBookings.map(createAdminRow));
+  for (const [status, group] of adminGroups) {
+    const bookings = state.adminBookings.filter((booking) => booking.status === status);
+    group.body.replaceChildren(...bookings.map(createAdminRow));
+    group.section.hidden = state.adminStatusFilter !== "All" && state.adminStatusFilter !== status;
+    setGroupCount(group, bookings.length);
+  }
   updateAdminPagination();
+}
+
+function moveAdminBookingRow(booking, row) {
+  if (!row.isConnected) return;
+  const destination = adminGroups.get(booking.status);
+  if (destination.section.hidden) {
+    row.remove();
+  } else {
+    // Respect the server's ordering within each status group.
+    const index = state.adminBookings.indexOf(booking);
+    const laterIds = new Set(state.adminBookings.slice(index + 1).map((item) => item.id));
+    const nextRow = [...destination.body.rows].find((item) => laterIds.has(item.dataset.bookingId));
+    destination.body.insertBefore(row, nextRow ?? null);
+  }
+  for (const group of adminGroups.values()) {
+    setGroupCount(group, group.body.rows.length);
+  }
 }
 
 function createLockedCell(value) {
@@ -1023,8 +1096,11 @@ function createAdminRow(booking) {
     const nextStatus = statusSelect.value;
     if (nextStatus === booking.status) return;
     const saved = await updateAdminBooking(booking.id, { status: nextStatus }, row);
-    if (saved) statusSelect.className = `admin-status-select admin-status-${nextStatus.toLowerCase()}`;
-    else statusSelect.value = booking.status;
+    if (saved) {
+      statusSelect.className = `admin-status-select admin-status-${nextStatus.toLowerCase()}`;
+      statusSelect.blur();
+      moveAdminBookingRow(booking, row);
+    } else statusSelect.value = booking.status;
   });
   statusWrap.append(statusSelect);
 
@@ -1325,8 +1401,8 @@ async function flushLiveRefresh() {
 function adminIsEditing() {
   const focused = document.activeElement;
   return elements.deleteDialog.open
-    || Boolean(elements.adminTableBody.querySelector(".saving, .procedure-editor:not([hidden])"))
-    || (focused && elements.adminTableBody.contains(focused) && focused.matches("input, textarea, select"));
+    || Boolean(elements.adminGroupsRoot.querySelector(".saving, .procedure-editor:not([hidden])"))
+    || (focused && elements.adminGroupsRoot.contains(focused) && focused.matches("input, textarea, select"));
 }
 
 function startRealtime() {
