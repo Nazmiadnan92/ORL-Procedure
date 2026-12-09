@@ -9,6 +9,8 @@ begin
   assert (select count(*) from public.procedures where uses_bed) = 2, 'Bed flags';
   assert exists (select 1 from public.procedures where name='Grommet Insertion/Removal' and not active), 'Legacy combined category retained';
   assert (select count(*) from public.procedures where active and name in ('Myringotomy Only','Myringotomy & Grommet Insertion (M&G)','Grommet Removal','Myringoplasty')) = 4, 'Separate active myringotomy and grommet categories';
+  assert exists (select 1 from public.procedures where name='Antral Lavage' and active), 'Antral Lavage is active';
+  assert not exists (select 1 from public.procedures where name='AWO'), 'AWO is renamed';
   assert (select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace
     where n.nspname='public' and c.relkind='r' and c.relrowsecurity) = 4, 'RLS on all four tables';
   assert (public.malaysia_today_start() at time zone 'Asia/Kuala_Lumpur')::time = '00:00'::time, 'Malaysia midnight';
