@@ -1033,37 +1033,61 @@ function printMonthlyStatistics() {
   date.textContent = elements.statsPeriodLabel.textContent;
   elements.printReport.replaceChildren(heading, date);
 
-  for (const [source, title] of [["clinic", "Clinic (Outpatient)"], ["ward", "Ward (Inpatient)"]]) {
-    const section = document.createElement("section");
-    const label = document.createElement("h2");
-    label.textContent = title;
-    const total = document.createElement("p");
-    total.textContent = `Total bookings: ${statistics[source]}`;
-    const table = document.createElement("table");
-    const headers = table.createTHead().insertRow();
-    for (const name of ["Procedure", "Count"]) {
-      const header = document.createElement("th");
-      header.scope = "col";
-      header.textContent = name;
-      headers.append(header);
-    }
-    const tbody = table.createTBody();
-    const procedures = statistics.procedures
-      .filter((item) => Number(item[source]) > 0)
-      .sort((a, b) => Number(b[source]) - Number(a[source]) || a.name.localeCompare(b.name));
-    for (const item of procedures) {
-      const row = tbody.insertRow();
-      row.insertCell().textContent = item.name;
-      row.insertCell().textContent = String(item[source]);
-    }
-    if (!procedures.length) {
-      tbody.insertRow().append(textCell("No procedures"), textCell("0"));
-    }
-    section.append(label, total, table);
-    elements.printReport.append(section);
+  const subspecialties = createPrintSection("Cases by Subspecialty");
+  subspecialties.append(createPrintTable("Subspecialty", [
+    ...statistics.subspecialties,
+    { name: "Total bookings", clinic: statistics.clinic, ward: statistics.ward, total: true },
+  ]));
+
+  const procedures = createPrintSection("Cases by Procedure");
+  const procedureRows = statistics.procedures.length
+    ? statistics.procedures
+    : [{ name: "No procedures", clinic: 0, ward: 0 }];
+  const tables = document.createElement("div");
+  if (procedureRows.length > 52) {
+    // Keep long lists legible on one A4 sheet without dropping any rows.
+    tables.className = "print-procedure-columns";
+    const middle = Math.ceil(procedureRows.length / 2);
+    tables.append(
+      createPrintTable("Procedure", procedureRows.slice(0, middle)),
+      createPrintTable("Procedure", procedureRows.slice(middle)),
+    );
+  } else {
+    tables.append(createPrintTable("Procedure", procedureRows));
   }
+  procedures.append(tables);
+  elements.printReport.append(subspecialties, procedures);
   document.body.classList.add("printing-monthly-statistics");
   window.print();
+}
+
+function createPrintSection(title) {
+  const section = document.createElement("section");
+  const heading = document.createElement("h2");
+  heading.textContent = title;
+  section.append(heading);
+  return section;
+}
+
+function createPrintTable(label, items) {
+  const table = document.createElement("table");
+  const headers = table.createTHead().insertRow();
+  for (const name of [label, "Clinic", "Ward"]) {
+    const header = document.createElement("th");
+    header.scope = "col";
+    header.textContent = name;
+    headers.append(header);
+  }
+  const body = table.createTBody();
+  for (const { name, clinic, ward, total } of items) {
+    const row = body.insertRow();
+    if (total === true) row.className = "print-total-row";
+    const rowHeading = document.createElement("th");
+    rowHeading.scope = "row";
+    rowHeading.textContent = name;
+    row.append(rowHeading, textCell(String(clinic)), textCell(String(ward)));
+  }
+  return table;
 }
 
 function showAdminState(kind) {
