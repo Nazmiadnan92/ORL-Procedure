@@ -143,6 +143,8 @@ const elements = {
   statsMonth: document.querySelector("#stats-month"),
   statsYear: document.querySelector("#stats-year"),
   statsPeriodLabel: document.querySelector("#stats-period-label"),
+  statsPrint: document.querySelector("#stats-print"),
+  printReport: document.querySelector("#monthly-print-report"),
   statsTotal: document.querySelector("#stats-total"),
   statsClinic: document.querySelector("#stats-clinic"),
   statsWard: document.querySelector("#stats-ward"),
@@ -860,6 +862,7 @@ async function fetchMonthlyStatistics({ silent = false } = {}) {
   const period = `${state.statsYear}-${state.statsMonth}`;
   const key = `${period}:${state.statsVersion}`;
   if (state.statsLoadedKey === key || state.statsLoadingKey === key) return;
+  elements.statsPrint.disabled = true;
   state.statsLoadingKey = key;
   const requestId = ++state.statsRequestId;
   if (!silent) elements.statsPeriodLabel.textContent = "Loading…";
@@ -893,6 +896,7 @@ function renderMonthlyStatistics() {
   };
   const monthName = elements.statsMonth.options[elements.statsMonth.selectedIndex]?.textContent ?? "";
   elements.statsPeriodLabel.textContent = `${monthName} ${state.statsYear}`;
+  elements.statsPrint.disabled = !state.statsData;
   elements.statsTotal.textContent = String(statistics.total);
   elements.statsClinic.textContent = String(statistics.clinic);
   elements.statsWard.textContent = String(statistics.ward);
@@ -951,6 +955,51 @@ function renderMonthlyStatistics() {
     row.append(heading, track, split);
     elements.procedureStatsList.append(row);
   });
+}
+
+function printMonthlyStatistics() {
+  const period = `${state.statsYear}-${state.statsMonth}:`;
+  if (!state.adminVerified || !state.statsData || !state.statsLoadedKey.startsWith(period)
+    || elements.statsPrint.disabled || state.statsLoadingKey) return;
+
+  const statistics = state.statsData;
+  const heading = document.createElement("h1");
+  heading.textContent = "ORL Procedure - Monthly Statistics";
+  const date = document.createElement("p");
+  date.textContent = elements.statsPeriodLabel.textContent;
+  elements.printReport.replaceChildren(heading, date);
+
+  for (const [source, title] of [["clinic", "Clinic (Outpatient)"], ["ward", "Ward (Inpatient)"]]) {
+    const section = document.createElement("section");
+    const label = document.createElement("h2");
+    label.textContent = title;
+    const total = document.createElement("p");
+    total.textContent = `Total bookings: ${statistics[source]}`;
+    const table = document.createElement("table");
+    const headers = table.createTHead().insertRow();
+    for (const name of ["Procedure", "Count"]) {
+      const header = document.createElement("th");
+      header.scope = "col";
+      header.textContent = name;
+      headers.append(header);
+    }
+    const tbody = table.createTBody();
+    const procedures = statistics.procedures
+      .filter((item) => Number(item[source]) > 0)
+      .sort((a, b) => Number(b[source]) - Number(a[source]) || a.name.localeCompare(b.name));
+    for (const item of procedures) {
+      const row = tbody.insertRow();
+      row.insertCell().textContent = item.name;
+      row.insertCell().textContent = String(item[source]);
+    }
+    if (!procedures.length) {
+      tbody.insertRow().append(textCell("No procedures"), textCell("0"));
+    }
+    section.append(label, total, table);
+    elements.printReport.append(section);
+  }
+  document.body.classList.add("printing-monthly-statistics");
+  window.print();
 }
 
 function showAdminState(kind) {
@@ -1517,6 +1566,11 @@ function bindEvents() {
     state.statsYear = Number(elements.statsYear.value);
     state.statsLoadedKey = "";
     fetchMonthlyStatistics();
+  });
+  elements.statsPrint.addEventListener("click", printMonthlyStatistics);
+  window.addEventListener("afterprint", () => {
+    document.body.classList.remove("printing-monthly-statistics");
+    elements.printReport.replaceChildren();
   });
   elements.adminSearch.addEventListener("input", () => {
     state.adminSearchQuery = elements.adminSearch.value;
