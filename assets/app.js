@@ -54,8 +54,15 @@ const state = {
   adminPageSize: 100,
   adminFilteredCount: 0,
   adminRequestId: 0,
+  adminPageContext: "",
   adminQueryTimer: null,
+  bulkSaving: false,
   pendingDeleteId: null,
+  pendingCancellation: null,
+  cancellationSaving: false,
+  cancellationRequests: [],
+  cancellationRequestId: 0,
+  reviewingCancellationIds: new Set(),
   adminSection: "bookings",
   statsMonth: malaysiaMonthYear(new Date()).month,
   statsYear: malaysiaMonthYear(new Date()).year,
@@ -133,6 +140,18 @@ const elements = {
   adminReadyCount: document.querySelector("#admin-ready-count"),
   adminDoneCount: document.querySelector("#admin-done-count"),
   adminCancelCount: document.querySelector("#admin-cancel-count"),
+  adminCancellations: document.querySelector("#admin-cancellations"),
+  adminCancellationList: document.querySelector("#admin-cancellation-list"),
+  cancellationAnnouncement: document.querySelector("#cancellation-announcement"),
+  cancellationDialog: document.querySelector("#cancellation-dialog"),
+  cancellationForm: document.querySelector("#cancellation-form"),
+  cancellationTitle: document.querySelector("#cancellation-dialog-title"),
+  cancellationCopy: document.querySelector("#cancellation-dialog-copy"),
+  cancellationReasonField: document.querySelector("#cancellation-reason-field"),
+  cancellationReason: document.querySelector("#cancellation-reason"),
+  cancellationError: document.querySelector("#cancellation-dialog-error"),
+  cancellationBack: document.querySelector("#cancellation-back"),
+  cancellationConfirm: document.querySelector("#cancellation-confirm"),
   deleteDialog: document.querySelector("#delete-dialog"),
   deleteDialogCopy: document.querySelector("#delete-dialog-copy"),
   confirmDelete: document.querySelector("#confirm-delete"),
@@ -143,6 +162,8 @@ const elements = {
   statsMonth: document.querySelector("#stats-month"),
   statsYear: document.querySelector("#stats-year"),
   statsPeriodLabel: document.querySelector("#stats-period-label"),
+  statsPrint: document.querySelector("#stats-print"),
+  printReport: document.querySelector("#monthly-print-report"),
   statsTotal: document.querySelector("#stats-total"),
   statsClinic: document.querySelector("#stats-clinic"),
   statsWard: document.querySelector("#stats-ward"),
@@ -186,8 +207,11 @@ function createStatusGroups(container, template, order) {
     empty.textContent = `No ${status.toLowerCase()} bookings`;
     section.append(heading, content, empty);
     container.append(section);
-    groups.set(status, { section, count, content, body, cards, empty });
-    setGroupCount(groups.get(status), 0);
+    const group = { section, count, content, body, cards, empty };
+    groups.set(status, group);
+    const toolbar = content.querySelector(".bulk-toolbar");
+    if (toolbar) bindBulkGroup(group, status, toolbar);
+    setGroupCount(group, 0);
   }
   return groups;
 }
@@ -197,6 +221,7 @@ function setGroupCount(group, count) {
   group.count.setAttribute("aria-label", `${count} bookings displayed`);
   group.content.hidden = count === 0;
   group.empty.hidden = count !== 0;
+  if (group.bulk) updateBulkControls(group);
 }
 
 function setView(viewName, updateHistory = true, loadList = true) {
@@ -431,6 +456,7 @@ async function fetchBookings({ silent = false } = {}) {
     "patient_source",
     "notes",
     "status",
+    "cancellation_requested",
     "revision",
     "booking_procedures(procedure_id,procedures(name,uses_bed))",
   ].join(",");
@@ -516,6 +542,23 @@ function statusBadge(status) {
   return badge;
 }
 
+function createStaffCancellationControl(booking) {
+  if (booking.status !== "NEW" && booking.status !== "READY") return "";
+  if (booking.cancellation_requested) {
+    const pending = document.createElement("span");
+    pending.className = "cancellation-pending";
+    pending.textContent = "Cancellation requested";
+    return pending;
+  }
+  const button = document.createElement("button");
+  button.className = "request-cancel-button";
+  button.type = "button";
+  button.textContent = "Request Cancel";
+  button.setAttribute("aria-label", `Request cancellation for ${booking.patient_name}`);
+  button.addEventListener("click", () => openCancellationDialog({ type: "staff", booking }));
+  return button;
+}
+
 function textCell(value, className = "") {
   const cell = document.createElement("td");
   if (className) cell.className = className;
@@ -564,7 +607,7 @@ function createTableRow(booking) {
   notesText.title = booking.notes || "";
   notesCell.append(notesText);
   const statusCell = document.createElement("td");
-  statusCell.append(statusBadge(booking.status));
+  statusCell.append(statusBadge(booking.status), createStaffCancellationControl(booking));
   row.append(
     textCell(formatDateTime(booking.booked_at)),
     patientCell,
@@ -617,17 +660,25 @@ function createBookingCard(booking) {
   label.textContent = "Procedure";
   procedure.append(label, createTagList(booking.procedures.map((item) => item.name)));
   card.append(head, body, procedure);
+  const cancellation = createStaffCancellationControl(booking);
+  if (cancellation) {
+    const footer = document.createElement("div");
+    footer.className = "card-cancellation";
+    footer.append(cancellation);
+    card.append(footer);
+  }
   return card;
 }
 
 async function prepareAdminView() {
   if (state.adminVerified && state.adminSession) {
     showAdminDashboard();
-    if (state.adminSection === "statistics") {
-      await fetchMonthlyStatistics({ silent: Boolean(state.statsData) });
-    } else {
-      await fetchAdminBookings({ silent: state.adminLoaded });
-    }
+    await Promise.all([
+      state.adminSection === "statistics"
+        ? fetchMonthlyStatistics({ silent: Boolean(state.statsData) })
+        : fetchAdminBookings({ silent: state.adminLoaded }),
+      fetchCancellationRequests(),
+    ]);
     return;
   }
   showAdminLogin();
@@ -636,6 +687,10 @@ async function prepareAdminView() {
 function showAdminLogin() {
   elements.adminLoginPanel.hidden = false;
   elements.adminDashboard.hidden = true;
+  state.cancellationRequestId += 1;
+  state.cancellationRequests = [];
+  renderCancellationRequests();
+  clearBulkSelections();
 }
 
 function showAdminDashboard() {
@@ -709,6 +764,7 @@ async function handleAdminLogout() {
   state.adminVerified = false;
   state.adminLoaded = false;
   state.adminBookings = [];
+  state.adminPageContext = "";
   state.statsData = null;
   state.statsLoadedKey = "";
   state.statsLoadingKey = "";
@@ -735,6 +791,13 @@ async function loadAdminProcedureCatalog() {
   });
 }
 
+function adminPageContext() {
+  return JSON.stringify([
+    state.adminPage, state.adminSearchQuery, state.adminSourceFilter,
+    state.adminStatusFilter, state.adminDateMode, state.adminSelectedDate,
+  ]);
+}
+
 async function fetchAdminBookings({ silent = false, resetPage = false } = {}) {
   if (!state.adminVerified) return;
   if (state.adminDateMode === "today") {
@@ -746,6 +809,8 @@ async function fetchAdminBookings({ silent = false, resetPage = false } = {}) {
     }
   }
   if (resetPage) state.adminPage = 1;
+  const context = adminPageContext();
+  if (context !== state.adminPageContext) clearBulkSelections();
   const requestId = ++state.adminRequestId;
   if (!silent) showAdminState("loading");
   elements.adminRefresh.classList.add("loading");
@@ -760,9 +825,9 @@ async function fetchAdminBookings({ silent = false, resetPage = false } = {}) {
       p_date: state.adminDateMode === "all" ? null : state.adminSelectedDate,
     });
     if (error) throw error;
-    if (requestId !== state.adminRequestId) return;
+    if (requestId !== state.adminRequestId || !state.adminVerified || context !== adminPageContext()) return;
     if (!state.adminProcedures.length) await loadAdminProcedureCatalog();
-    if (requestId !== state.adminRequestId) return;
+    if (requestId !== state.adminRequestId || !state.adminVerified || context !== adminPageContext()) return;
 
     state.adminFilteredCount = Number(data?.filtered_count ?? 0);
     const totalPages = Math.max(1, Math.ceil(state.adminFilteredCount / state.adminPageSize));
@@ -771,6 +836,7 @@ async function fetchAdminBookings({ silent = false, resetPage = false } = {}) {
       return fetchAdminBookings({ silent: true });
     }
     state.adminBookings = (data?.records ?? []).map(normalizeBooking);
+    state.adminPageContext = context;
     state.adminSummary = {
       total: Number(data?.summary?.total ?? 0),
       new_count: Number(data?.summary?.new_count ?? 0),
@@ -860,6 +926,7 @@ async function fetchMonthlyStatistics({ silent = false } = {}) {
   const period = `${state.statsYear}-${state.statsMonth}`;
   const key = `${period}:${state.statsVersion}`;
   if (state.statsLoadedKey === key || state.statsLoadingKey === key) return;
+  elements.statsPrint.disabled = true;
   state.statsLoadingKey = key;
   const requestId = ++state.statsRequestId;
   if (!silent) elements.statsPeriodLabel.textContent = "Loading…";
@@ -893,6 +960,7 @@ function renderMonthlyStatistics() {
   };
   const monthName = elements.statsMonth.options[elements.statsMonth.selectedIndex]?.textContent ?? "";
   elements.statsPeriodLabel.textContent = `${monthName} ${state.statsYear}`;
+  elements.statsPrint.disabled = !state.statsData;
   elements.statsTotal.textContent = String(statistics.total);
   elements.statsClinic.textContent = String(statistics.clinic);
   elements.statsWard.textContent = String(statistics.ward);
@@ -953,6 +1021,51 @@ function renderMonthlyStatistics() {
   });
 }
 
+function printMonthlyStatistics() {
+  const period = `${state.statsYear}-${state.statsMonth}:`;
+  if (!state.adminVerified || !state.statsData || !state.statsLoadedKey.startsWith(period)
+    || elements.statsPrint.disabled || state.statsLoadingKey) return;
+
+  const statistics = state.statsData;
+  const heading = document.createElement("h1");
+  heading.textContent = "ORL Procedure - Monthly Statistics";
+  const date = document.createElement("p");
+  date.textContent = elements.statsPeriodLabel.textContent;
+  elements.printReport.replaceChildren(heading, date);
+
+  for (const [source, title] of [["clinic", "Clinic (Outpatient)"], ["ward", "Ward (Inpatient)"]]) {
+    const section = document.createElement("section");
+    const label = document.createElement("h2");
+    label.textContent = title;
+    const total = document.createElement("p");
+    total.textContent = `Total bookings: ${statistics[source]}`;
+    const table = document.createElement("table");
+    const headers = table.createTHead().insertRow();
+    for (const name of ["Procedure", "Count"]) {
+      const header = document.createElement("th");
+      header.scope = "col";
+      header.textContent = name;
+      headers.append(header);
+    }
+    const tbody = table.createTBody();
+    const procedures = statistics.procedures
+      .filter((item) => Number(item[source]) > 0)
+      .sort((a, b) => Number(b[source]) - Number(a[source]) || a.name.localeCompare(b.name));
+    for (const item of procedures) {
+      const row = tbody.insertRow();
+      row.insertCell().textContent = item.name;
+      row.insertCell().textContent = String(item[source]);
+    }
+    if (!procedures.length) {
+      tbody.insertRow().append(textCell("No procedures"), textCell("0"));
+    }
+    section.append(label, total, table);
+    elements.printReport.append(section);
+  }
+  document.body.classList.add("printing-monthly-statistics");
+  window.print();
+}
+
 function showAdminState(kind) {
   elements.adminLoading.hidden = kind !== "loading";
   elements.adminError.hidden = kind !== "error";
@@ -979,6 +1092,144 @@ function renderAdminBookings() {
     setGroupCount(group, bookings.length);
   }
   updateAdminPagination();
+}
+
+function bindBulkGroup(group, status, toolbar) {
+  const action = toolbar.querySelector(".bulk-status-select");
+  action.add(new Option("Change status", ""));
+  for (const value of ADMIN_STATUS_ORDER.filter((value) => value !== status)) {
+    action.add(new Option(`Set to ${value.charAt(0)}${value.slice(1).toLowerCase()}`, value));
+  }
+  group.bulk = {
+    toolbar,
+    action,
+    selected: new Map(),
+    count: toolbar.querySelector(".bulk-count"),
+    apply: toolbar.querySelector(".bulk-apply"),
+    clear: toolbar.querySelector(".bulk-clear"),
+    selectAll: group.content.querySelector(".bulk-all-check"),
+  };
+  const bulk = group.bulk;
+  bulk.selectAll.setAttribute("aria-label", `Select all ${status} bookings on this page`);
+  bulk.selectAll.addEventListener("change", () => {
+    if (!bulkSelectionAvailable()) return;
+    bulk.selected.clear();
+    if (bulk.selectAll.checked) {
+      for (const row of group.body.rows) {
+        if (row.classList.contains("saving")) continue;
+        bulk.selected.set(row.dataset.bookingId, Number(row.dataset.revision));
+      }
+    }
+    updateBulkControls(group);
+  });
+  bulk.action.addEventListener("change", () => updateBulkControls(group));
+  bulk.clear.addEventListener("click", () => {
+    bulk.selected.clear();
+    bulk.action.value = "";
+    updateBulkControls(group);
+  });
+  bulk.apply.addEventListener("click", async () => {
+    updateBulkControls(group);
+    if (bulk.apply.disabled) return;
+    const change = {
+      type: "bulk",
+      fromStatus: status,
+      status: action.value,
+      context: state.adminPageContext,
+      bookings: [...bulk.selected].map(([id, revision]) => ({ id, revision })),
+    };
+    if (change.status === "CANCEL") {
+      openCancellationDialog(change);
+      return;
+    }
+    try {
+      await saveBulkStatus(change, null);
+    } catch (error) {
+      showToast("Status update failed", cancellationErrorMessage(error), "error");
+    }
+  });
+}
+
+function bulkSelectionAvailable() {
+  return state.adminVerified && !state.bulkSaving && state.adminPageContext === adminPageContext();
+}
+
+function updateBulkControls(group) {
+  const { bulk, body } = group;
+  const available = bulkSelectionAvailable();
+  const rows = [...body.rows];
+  const eligible = new Map(rows
+    .filter((row) => !row.classList.contains("saving"))
+    .map((row) => [row.dataset.bookingId, Number(row.dataset.revision)]));
+  if (!state.bulkSaving) {
+    for (const [id, revision] of bulk.selected) {
+      if (eligible.get(id) !== revision) bulk.selected.delete(id);
+    }
+  }
+  for (const row of rows) {
+    const checkbox = row.querySelector(".bulk-row-check");
+    checkbox.checked = bulk.selected.has(row.dataset.bookingId);
+    checkbox.disabled = !available || !eligible.has(row.dataset.bookingId);
+  }
+  const count = bulk.selected.size;
+  bulk.toolbar.hidden = count === 0;
+  bulk.count.textContent = `${count} selected`;
+  bulk.selectAll.checked = eligible.size > 0 && count === eligible.size;
+  bulk.selectAll.indeterminate = count > 0 && !bulk.selectAll.checked;
+  bulk.selectAll.disabled = !available || eligible.size === 0;
+  bulk.action.disabled = !available;
+  bulk.apply.disabled = !available || !count || !bulk.action.value;
+  bulk.clear.disabled = !available;
+}
+
+function clearBulkSelections() {
+  for (const group of adminGroups.values()) {
+    group.bulk.selected.clear();
+    group.bulk.action.value = "";
+    updateBulkControls(group);
+  }
+}
+
+async function saveBulkStatus(change, reason) {
+  if (!bulkSelectionAvailable() || change.context !== state.adminPageContext) {
+    throw { code: "PT409", message: "The displayed bookings changed. Select the bookings again." };
+  }
+  const group = adminGroups.get(change.fromStatus);
+  const ids = new Set(change.bookings.map((booking) => booking.id));
+  const rows = [...group.body.rows].filter((row) => ids.has(row.dataset.bookingId));
+  const revisions = new Map(change.bookings.map((booking) => [booking.id, booking.revision]));
+  if (rows.length !== ids.size || rows.some((row) => row.classList.contains("saving")
+    || Number(row.dataset.revision) !== revisions.get(row.dataset.bookingId))) {
+    throw { code: "PT409", message: "A selected booking changed. Select the bookings again." };
+  }
+  state.bulkSaving = true;
+  const controls = rows.flatMap((row) => [...row.querySelectorAll("button, select, textarea, input")]);
+  rows.forEach((row) => row.classList.add("saving"));
+  controls.forEach((control) => { control.disabled = true; });
+  for (const item of adminGroups.values()) updateBulkControls(item);
+  try {
+    const { data, error } = await supabase.rpc("admin_bulk_set_booking_status", {
+      p_bookings: change.bookings,
+      p_from_status: change.fromStatus,
+      p_status: change.status,
+      p_reason: reason,
+    });
+    if (error) {
+      if (error.code === "PT409") await fetchAdminBookings({ silent: true });
+      throw error;
+    }
+    group.bulk.selected.clear();
+    group.bulk.action.value = "";
+    state.statsVersion += 1;
+    scheduleLiveRefresh("staff");
+    await fetchAdminBookings({ silent: true });
+    showToast("Status updated", `${data} booking${Number(data) === 1 ? "" : "s"} set to ${change.status}.`);
+  } finally {
+    rows.forEach((row) => row.classList.remove("saving"));
+    controls.forEach((control) => { control.disabled = false; });
+    state.bulkSaving = false;
+    for (const item of adminGroups.values()) updateBulkControls(item);
+  }
 }
 
 function moveAdminBookingRow(booking, row) {
@@ -1029,6 +1280,21 @@ function createAdminRow(booking) {
   const row = document.createElement("tr");
   row.className = bookingRowClass(booking);
   row.dataset.bookingId = booking.id;
+  row.dataset.revision = String(booking.revision);
+  const selection = document.createElement("td");
+  selection.className = "bulk-select-cell";
+  selection.dataset.label = "Select";
+  const checkbox = document.createElement("input");
+  checkbox.className = "bulk-row-check";
+  checkbox.type = "checkbox";
+  checkbox.setAttribute("aria-label", `Select booking for ${booking.patient_name}`);
+  checkbox.addEventListener("change", () => {
+    const group = adminGroups.get(booking.status);
+    if (bulkSelectionAvailable() && checkbox.checked) group.bulk.selected.set(booking.id, booking.revision);
+    else group.bulk.selected.delete(booking.id);
+    updateBulkControls(group);
+  });
+  selection.append(checkbox);
 
   const procedureCell = document.createElement("td");
   procedureCell.className = "procedure-cell";
@@ -1124,6 +1390,7 @@ function createAdminRow(booking) {
   doctorCell.classList.add("admin-person-cell");
 
   row.append(
+    selection,
     timestampCell,
     patientCell,
     doctorCell,
@@ -1300,6 +1567,7 @@ async function updateAdminBooking(bookingId, patch, row) {
 
   const previousStatus = booking.status;
   booking.revision = data;
+  row.dataset.revision = String(data);
   if (Object.hasOwn(patch, "notes")) booking.notes = patch.notes;
   if (Object.hasOwn(patch, "remark")) booking.remark = patch.remark;
   if (patch.status) {
@@ -1320,6 +1588,7 @@ async function updateAdminBooking(bookingId, patch, row) {
   row.classList.remove("saving", "save-error", "row-ward", "row-ward-bed", "row-clinic-bed");
   bookingRowClass(booking).split(" ").filter(Boolean).forEach((className) => row.classList.add(className));
   controls.forEach((control) => { control.disabled = false; });
+  updateBulkControls(adminGroups.get(previousStatus));
 
   if (patch.status && previousStatus !== patch.status) {
     const summaryKey = { NEW: "new_count", READY: "ready_count", DONE: "done_count", CANCEL: "cancel_count" };
@@ -1362,6 +1631,172 @@ async function deleteAdminBooking() {
   showToast("Booking deleted", "The record is hidden and can still be restored.");
 }
 
+function cancellationErrorMessage(error) {
+  return ["22023", "PT409"].includes(error?.code) ? error.message : readableError(error);
+}
+
+function openCancellationDialog(action) {
+  if (elements.cancellationDialog.open) return;
+  state.pendingCancellation = action;
+  const needsReason = action.type !== "approve";
+  elements.cancellationForm.reset();
+  elements.cancellationReasonField.hidden = !needsReason;
+  elements.cancellationReason.required = needsReason;
+  elements.cancellationError.hidden = true;
+  if (action.type === "staff") {
+    elements.cancellationTitle.textContent = "Request Cancellation";
+    elements.cancellationCopy.textContent = `Ask Admin to review the cancellation for ${action.booking.patient_name}.`;
+    elements.cancellationConfirm.textContent = "Send Request";
+  } else if (action.type === "bulk") {
+    const total = action.bookings.length;
+    elements.cancellationTitle.textContent = `Cancel ${total} booking${total === 1 ? "" : "s"}?`;
+    elements.cancellationCopy.textContent = "The selected bookings will move to CANCEL.";
+    elements.cancellationConfirm.textContent = "Confirm Cancellation";
+  } else {
+    elements.cancellationTitle.textContent = "Approve Cancellation?";
+    elements.cancellationCopy.textContent = `${action.request.patient_name}'s booking will move to CANCEL.`;
+    elements.cancellationConfirm.textContent = "Approve Cancellation";
+  }
+  elements.cancellationDialog.showModal();
+  (needsReason ? elements.cancellationReason : elements.cancellationBack).focus();
+}
+
+async function submitCancellationDialog(event) {
+  event.preventDefault();
+  const action = state.pendingCancellation;
+  if (!action || state.cancellationSaving) return;
+  const reason = elements.cancellationReason.value.trim();
+  const errorMessage = elements.cancellationError;
+  errorMessage.hidden = true;
+  if (action.type !== "approve" && !reason) {
+    errorMessage.textContent = "Enter a cancellation reason.";
+    errorMessage.hidden = false;
+    elements.cancellationReason.focus();
+    return;
+  }
+  state.cancellationSaving = true;
+  elements.cancellationConfirm.disabled = true;
+  elements.cancellationBack.disabled = true;
+  elements.cancellationReason.disabled = true;
+  try {
+    if (action.type === "staff") {
+      const { error } = await supabase.rpc("request_booking_cancellation", {
+        p_booking_id: action.booking.id,
+        p_reason: reason,
+      });
+      if (error) {
+        if (error.code === "PT409") scheduleLiveRefresh("staff");
+        throw error;
+      }
+      const booking = state.bookings.find((item) => item.id === action.booking.id);
+      if (booking) booking.cancellation_requested = true;
+      renderBookings();
+      showToast("Cancellation requested", "Admin can now review the booking.");
+    } else if (action.type === "bulk") {
+      await saveBulkStatus(action, reason);
+    } else {
+      await resolveCancellationRequest(action.request, true);
+    }
+    elements.cancellationDialog.close();
+  } catch (error) {
+    errorMessage.textContent = cancellationErrorMessage(error);
+    errorMessage.hidden = false;
+  } finally {
+    state.cancellationSaving = false;
+    elements.cancellationConfirm.disabled = false;
+    elements.cancellationBack.disabled = false;
+    elements.cancellationReason.disabled = false;
+  }
+}
+
+async function fetchCancellationRequests() {
+  if (!state.adminVerified || state.activeView !== "admin") return;
+  const requestId = ++state.cancellationRequestId;
+  const { data, error } = await supabase.rpc("admin_pending_cancellations");
+  if (requestId !== state.cancellationRequestId || !state.adminVerified || state.activeView !== "admin") return;
+  if (error) {
+    elements.cancellationAnnouncement.textContent = "Unable to check cancellation requests.";
+    return;
+  }
+  const alreadyPending = new Set(state.cancellationRequests.map((request) => request.id));
+  const requests = data ?? [];
+  const newCount = requests.filter((request) => !alreadyPending.has(request.id)).length;
+  state.cancellationRequests = requests;
+  renderCancellationRequests();
+  if (newCount) {
+    const message = `${newCount} new cancellation request${newCount === 1 ? "" : "s"}.`;
+    elements.cancellationAnnouncement.textContent = message;
+    showToast("Cancellation requested", message);
+  }
+}
+
+function renderCancellationRequests() {
+  elements.adminCancellations.hidden = !state.cancellationRequests.length;
+  elements.adminCancellationList.replaceChildren(...state.cancellationRequests.map((request) => {
+    const card = document.createElement("article");
+    card.className = "cancellation-request";
+    const details = document.createElement("div");
+    const patient = document.createElement("strong");
+    patient.textContent = request.patient_name;
+    const meta = document.createElement("p");
+    meta.className = "cancellation-meta";
+    meta.textContent = [request.doctor, request.procedures.join(", "), request.status, formatDateTime(request.requested_at)]
+      .filter(Boolean).join(" · ");
+    const reason = document.createElement("p");
+    reason.className = "cancellation-reason";
+    reason.textContent = request.reason;
+    details.append(patient, meta, reason);
+
+    const actions = document.createElement("div");
+    actions.className = "cancellation-review-actions";
+    for (const approve of [true, false]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "secondary-button compact-button";
+      button.disabled = state.reviewingCancellationIds.has(request.id);
+      button.textContent = approve ? "Approve Cancellation" : "Reject Request";
+      button.addEventListener("click", async () => {
+        if (approve) {
+          openCancellationDialog({ type: "approve", request });
+          return;
+        }
+        try {
+          await resolveCancellationRequest(request, false);
+        } catch (error) {
+          showToast("Unable to reject request", cancellationErrorMessage(error), "error");
+        }
+      });
+      actions.append(button);
+    }
+    card.append(details, actions);
+    return card;
+  }));
+}
+
+async function resolveCancellationRequest(request, approve) {
+  if (!state.adminVerified || state.reviewingCancellationIds.has(request.id)) return;
+  state.reviewingCancellationIds.add(request.id);
+  renderCancellationRequests();
+  try {
+    const { error } = await supabase.rpc("admin_resolve_cancellation", {
+      p_request_id: request.id,
+      p_approve: approve,
+    });
+    if (error) {
+      if (error.code === "PT409") scheduleLiveRefresh("cancellations", "admin");
+      throw error;
+    }
+    state.cancellationRequestId += 1;
+    state.cancellationRequests = state.cancellationRequests.filter((item) => item.id !== request.id);
+    if (approve) handleBookingChange();
+    showToast(approve ? "Cancellation approved" : "Cancellation rejected",
+      approve ? "The booking has moved to CANCEL." : "The booking keeps its current status.");
+  } finally {
+    state.reviewingCancellationIds.delete(request.id);
+    renderCancellationRequests();
+  }
+}
+
 function handleBookingChange() {
   state.statsVersion += 1;
   scheduleLiveRefresh("staff", "admin");
@@ -1378,6 +1813,7 @@ async function flushLiveRefresh() {
     if (document.hidden) return;
     const refreshStaff = state.pendingRefreshes.delete("staff");
     const refreshAdmin = state.pendingRefreshes.delete("admin");
+    const refreshCancellations = state.pendingRefreshes.delete("cancellations");
     const requests = [];
     if (refreshStaff && state.activeView === "list") {
       requests.push(fetchBookings({ silent: state.listLoaded }));
@@ -1391,6 +1827,7 @@ async function flushLiveRefresh() {
         requests.push(fetchAdminBookings({ silent: state.adminLoaded }));
       }
     }
+    if (refreshCancellations) requests.push(fetchCancellationRequests());
     await Promise.allSettled(requests);
   } finally {
     state.refreshTimer = null;
@@ -1401,6 +1838,8 @@ async function flushLiveRefresh() {
 function adminIsEditing() {
   const focused = document.activeElement;
   return elements.deleteDialog.open
+    || elements.cancellationDialog.open
+    || state.bulkSaving
     || Boolean(elements.adminGroupsRoot.querySelector(".saving, .procedure-editor:not([hidden])"))
     || (focused && elements.adminGroupsRoot.contains(focused) && focused.matches("input, textarea, select"));
 }
@@ -1410,13 +1849,17 @@ function startRealtime() {
   setConnection("connecting");
   const channel = supabase
     .channel("booking-updates")
-    .on("broadcast", { event: "bookings-changed" }, handleBookingChange);
+    .on("broadcast", { event: "bookings-changed" }, handleBookingChange)
+    .on("broadcast", { event: "cancellations-changed" }, () => {
+      if (state.adminVerified && state.activeView === "admin") scheduleLiveRefresh("cancellations");
+    });
   state.realtimeChannel = channel;
   channel.subscribe((status) => {
     if (state.realtimeChannel !== channel) return;
     if (status === "SUBSCRIBED") {
       setConnection("online");
       handleBookingChange();
+      if (state.adminVerified && state.activeView === "admin") scheduleLiveRefresh("cancellations");
     }
     if (["CHANNEL_ERROR", "TIMED_OUT", "CLOSED"].includes(status)) setConnection("offline");
   });
@@ -1518,8 +1961,24 @@ function bindEvents() {
     state.statsLoadedKey = "";
     fetchMonthlyStatistics();
   });
+  elements.statsPrint.addEventListener("click", printMonthlyStatistics);
+  window.addEventListener("afterprint", () => {
+    document.body.classList.remove("printing-monthly-statistics");
+    elements.printReport.replaceChildren();
+  });
+  elements.cancellationForm.addEventListener("submit", submitCancellationDialog);
+  elements.cancellationBack.addEventListener("click", () => elements.cancellationDialog.close());
+  elements.cancellationDialog.addEventListener("cancel", (event) => {
+    if (state.cancellationSaving) event.preventDefault();
+  });
+  elements.cancellationDialog.addEventListener("close", () => {
+    state.pendingCancellation = null;
+    elements.cancellationForm.reset();
+    elements.cancellationError.hidden = true;
+  });
   elements.adminSearch.addEventListener("input", () => {
     state.adminSearchQuery = elements.adminSearch.value;
+    if (state.adminPageContext !== adminPageContext()) clearBulkSelections();
     window.clearTimeout(state.adminQueryTimer);
     state.adminQueryTimer = window.setTimeout(() => fetchAdminBookings({ silent: true, resetPage: true }), 320);
   });
@@ -1576,6 +2035,7 @@ function bindEvents() {
     if (document.visibilityState === "visible") {
       updateDateLabels();
       handleBookingChange();
+      if (state.adminVerified && state.activeView === "admin") scheduleLiveRefresh("cancellations");
     }
   });
 }

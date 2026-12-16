@@ -17,7 +17,7 @@
       href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="./assets/styles.css?v=1.10.0" />
+    <link rel="stylesheet" href="./assets/styles.css?v=1.11.0" />
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to content</a>
@@ -319,6 +319,12 @@
             <button id="admin-stats-tab" type="button" role="tab" aria-selected="false" aria-controls="admin-stats-panel">Monthly Statistics</button>
           </div>
 
+          <p id="cancellation-announcement" class="sr-only" role="status"></p>
+          <section id="admin-cancellations" class="admin-cancellations" aria-labelledby="cancellations-title" hidden>
+            <h2 id="cancellations-title">Cancellation Requests</h2>
+            <div id="admin-cancellation-list"></div>
+          </section>
+
           <div id="admin-bookings-panel" role="tabpanel" aria-labelledby="admin-bookings-tab">
             <div class="admin-summary" aria-label="Summary of displayed records">
             <div><span>Total Records</span><strong id="admin-total-count">0</strong></div>
@@ -401,9 +407,21 @@
             <div id="admin-results" class="admin-table-scroll" hidden>
               <div id="admin-booking-groups" class="booking-status-groups"></div>
               <template id="admin-booking-group-template">
+                <div class="bulk-toolbar" aria-label="Change status of selected bookings" hidden>
+                  <strong class="bulk-count" role="status"></strong>
+                  <select class="bulk-status-select" aria-label="Change status"></select>
+                  <button class="primary-button compact-button bulk-apply" type="button">Apply</button>
+                  <button class="secondary-button compact-button bulk-clear" type="button">Clear</button>
+                </div>
                 <table class="admin-table">
                   <thead>
                     <tr>
+                      <th scope="col" class="bulk-select-cell">
+                        <label class="bulk-select-all">
+                          <input type="checkbox" class="bulk-all-check" />
+                          <span>Select all</span>
+                        </label>
+                      </th>
                       <th>Timestamp</th>
                       <th>Patient</th>
                       <th>Doctor</th>
@@ -462,6 +480,7 @@
                     <select id="stats-year" aria-label="Year"></select>
                   </span>
                 </label>
+                <button id="stats-print" class="secondary-button compact-button" type="button" disabled>Print</button>
               </div>
             </div>
 
@@ -512,6 +531,8 @@
       </section>
     </main>
 
+    <article id="monthly-print-report" aria-label="Monthly statistics print report"></article>
+
     <dialog id="delete-dialog" class="confirm-dialog">
       <form method="dialog">
         <div class="dialog-icon" aria-hidden="true">
@@ -526,12 +547,28 @@
       </form>
     </dialog>
 
+    <dialog id="cancellation-dialog" class="confirm-dialog" aria-labelledby="cancellation-dialog-title">
+      <form id="cancellation-form">
+        <h2 id="cancellation-dialog-title"></h2>
+        <p id="cancellation-dialog-copy"></p>
+        <label id="cancellation-reason-field" class="field">
+          <span>Cancellation reason</span>
+          <textarea id="cancellation-reason" rows="3" maxlength="500" required></textarea>
+        </label>
+        <p id="cancellation-dialog-error" class="field-error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button id="cancellation-back" class="secondary-button" type="button">Back</button>
+          <button id="cancellation-confirm" class="primary-button" type="submit"></button>
+        </div>
+      </form>
+    </dialog>
+
     <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
 
     <noscript>
       <div class="noscript-message">Please enable JavaScript to use this booking system.</div>
     </noscript>
 
-    <script type="module" src="./assets/app.js?v=1.10.0"></script>
+    <script type="module" src="./assets/app.js?v=1.11.0"></script>
   </body>
 </html>
