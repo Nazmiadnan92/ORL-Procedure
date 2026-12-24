@@ -22,6 +22,7 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
 });
 
 const LIVE_REFRESH_DELAY = 900;
+const OFFLINE_REFRESH_DELAY = 60000;
 const STAFF_STATUS_ORDER = ["READY", "NEW", "DONE"];
 const ADMIN_STATUS_ORDER = ["NEW", "READY", "DONE", "CANCEL"];
 
@@ -36,6 +37,11 @@ const state = {
   listLoaded: false,
   listRequestId: 0,
   realtimeChannel: null,
+  realtimeStatus: "connecting",
+  realtimeStarting: false,
+  apiStatus: "unknown",
+  catalogLoaded: false,
+  fallbackTimer: null,
   refreshTimer: null,
   pendingRefreshes: new Set(),
   midnightTimer: null,
@@ -243,19 +249,64 @@ function setView(viewName, updateHistory = true, loadList = true) {
     scheduleLiveRefresh("staff");
   }
   if (resolved === "admin") prepareAdminView();
+  updateConnection();
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
-function setConnection(status) {
+function updateConnection() {
+  const status = !navigator.onLine || state.apiStatus === "offline" ? "offline"
+    : state.realtimeStatus === "online" ? "online"
+    : state.realtimeStatus === "connecting" ? "connecting"
+    : state.apiStatus === "online" ? "fallback" : "offline";
   elements.connectionPill.classList.toggle("online", status === "online");
   elements.connectionPill.classList.toggle("offline", status === "offline");
   elements.connectionLabel.textContent =
-    status === "online" ? "Live" : status === "offline" ? "Offline" : "Connecting";
+    status === "online" ? "Live" : status === "offline" ? "Offline"
+      : status === "fallback" ? "Auto refresh" : "Connecting";
+  elements.connectionPill.title = status === "fallback"
+    ? "Realtime unavailable. Open booking lists refresh every 60 seconds."
+    : status === "offline" ? "Connection unavailable. Trying to reconnect." : "";
+  scheduleConnectionFallback();
+}
+
+function recordApiStatus(available) {
+  state.apiStatus = available ? "online" : "offline";
+  updateConnection();
+}
+
+function scheduleConnectionFallback() {
+  const needsRecovery = state.realtimeStatus !== "online" || state.apiStatus === "offline";
+  if (!needsRecovery || document.hidden || !navigator.onLine) {
+    window.clearTimeout(state.fallbackTimer);
+    state.fallbackTimer = null;
+    return;
+  }
+  if (state.fallbackTimer !== null) return;
+  state.fallbackTimer = window.setTimeout(() => {
+    state.fallbackTimer = null;
+    if (document.hidden || !navigator.onLine) return;
+    if (state.realtimeStatus !== "online") void startRealtime();
+    if (!state.catalogLoaded || (state.apiStatus === "offline"
+      && state.activeView !== "list" && !state.adminVerified)) {
+      void loadProcedureCatalog().catch(() => {});
+    }
+    if (state.activeView === "list") scheduleLiveRefresh("staff");
+    if (state.adminVerified && state.activeView === "admin") {
+      state.statsVersion += 1;
+      scheduleLiveRefresh("admin", "cancellations");
+    }
+    scheduleConnectionFallback();
+  }, OFFLINE_REFRESH_DELAY);
 }
 
 async function loadProcedureCatalog() {
   const { data, error } = await supabase.rpc("procedure_catalog");
-  if (error) throw error;
+  if (error) {
+    recordApiStatus(false);
+    throw error;
+  }
+  state.catalogLoaded = true;
+  recordApiStatus(true);
   state.procedures = data ?? [];
   renderProcedureOptions();
 }
@@ -423,6 +474,7 @@ async function submitBooking(event) {
   }
 
   state.pendingRequestId = null;
+  recordApiStatus(true);
   elements.form.reset();
   state.selectedProcedureIds.clear();
   renderSelectedProcedures();
@@ -473,10 +525,11 @@ async function fetchBookings({ silent = false } = {}) {
 
   if (error) {
     if (!state.listLoaded) showListState("error");
-    setConnection("offline");
+    recordApiStatus(false);
     return;
   }
 
+  recordApiStatus(true);
   state.bookings = (data ?? []).filter((record) => STAFF_STATUS_ORDER.includes(record.status)).map(normalizeBooking);
   state.listLoaded = true;
   updateSummary();
@@ -829,6 +882,7 @@ async function fetchAdminBookings({ silent = false, resetPage = false } = {}) {
     if (!state.adminProcedures.length) await loadAdminProcedureCatalog();
     if (requestId !== state.adminRequestId || !state.adminVerified || context !== adminPageContext()) return;
 
+    recordApiStatus(true);
     state.adminFilteredCount = Number(data?.filtered_count ?? 0);
     const totalPages = Math.max(1, Math.ceil(state.adminFilteredCount / state.adminPageSize));
     if (state.adminPage > totalPages) {
@@ -850,6 +904,7 @@ async function fetchAdminBookings({ silent = false, resetPage = false } = {}) {
     elements.adminLastUpdated.textContent = formatTime(new Date());
   } catch (error) {
     if (requestId !== state.adminRequestId) return;
+    recordApiStatus(false);
     if (!state.adminLoaded) showAdminState("error");
     showToast("Unable to load Admin records", readableError(error), "error");
   } finally {
@@ -941,10 +996,12 @@ async function fetchMonthlyStatistics({ silent = false } = {}) {
   state.statsLoadingKey = "";
   if (!state.adminVerified || period !== `${state.statsYear}-${state.statsMonth}`) return;
   if (error) {
+    recordApiStatus(false);
     elements.statsPeriodLabel.textContent = "Unable to load statistics";
     showToast("Unable to load statistics", readableError(error), "error");
     return;
   }
+  recordApiStatus(true);
   state.statsData = data;
   state.statsLoadedKey = key;
   renderMonthlyStatistics();
@@ -1868,25 +1925,41 @@ function adminIsEditing() {
     || (focused && elements.adminGroupsRoot.contains(focused) && focused.matches("input, textarea, select"));
 }
 
-function startRealtime() {
-  if (state.realtimeChannel) supabase.removeChannel(state.realtimeChannel);
-  setConnection("connecting");
-  const channel = supabase
-    .channel("booking-updates")
-    .on("broadcast", { event: "bookings-changed" }, handleBookingChange)
-    .on("broadcast", { event: "cancellations-changed" }, () => {
-      if (state.adminVerified && state.activeView === "admin") scheduleLiveRefresh("cancellations");
+async function startRealtime() {
+  if (state.realtimeStarting || !navigator.onLine) return;
+  state.realtimeStarting = true;
+  const previous = state.realtimeChannel;
+  state.realtimeChannel = null;
+  if (state.realtimeStatus === "online") state.realtimeStatus = "connecting";
+  updateConnection();
+  try {
+    if (previous) await supabase.removeChannel(previous);
+    const channel = supabase
+      .channel("booking-updates")
+      .on("broadcast", { event: "bookings-changed" }, handleBookingChange)
+      .on("broadcast", { event: "cancellations-changed" }, () => {
+        if (state.adminVerified && state.activeView === "admin") scheduleLiveRefresh("cancellations");
+      });
+    state.realtimeChannel = channel;
+    channel.subscribe((status) => {
+      if (state.realtimeChannel !== channel) return;
+      if (status === "SUBSCRIBED") {
+        state.realtimeStatus = "online";
+        updateConnection();
+        handleBookingChange();
+        if (state.adminVerified && state.activeView === "admin") scheduleLiveRefresh("cancellations");
+      }
+      if (["CHANNEL_ERROR", "TIMED_OUT", "CLOSED"].includes(status)) {
+        state.realtimeStatus = "offline";
+        updateConnection();
+      }
     });
-  state.realtimeChannel = channel;
-  channel.subscribe((status) => {
-    if (state.realtimeChannel !== channel) return;
-    if (status === "SUBSCRIBED") {
-      setConnection("online");
-      handleBookingChange();
-      if (state.adminVerified && state.activeView === "admin") scheduleLiveRefresh("cancellations");
-    }
-    if (["CHANNEL_ERROR", "TIMED_OUT", "CLOSED"].includes(status)) setConnection("offline");
-  });
+  } catch {
+    state.realtimeStatus = "offline";
+    updateConnection();
+  } finally {
+    state.realtimeStarting = false;
+  }
 }
 
 function scheduleMidnightReset() {
@@ -2051,11 +2124,20 @@ function bindEvents() {
   });
   window.addEventListener("hashchange", () => setView(location.hash.slice(1), false));
   window.addEventListener("online", () => {
-    startRealtime();
+    state.apiStatus = "unknown";
+    state.realtimeStatus = "connecting";
+    void startRealtime();
     handleBookingChange();
+    if (!state.catalogLoaded || state.activeView === "booking") {
+      void loadProcedureCatalog().catch(() => {});
+    }
   });
-  window.addEventListener("offline", () => setConnection("offline"));
+  window.addEventListener("offline", () => {
+    state.realtimeStatus = "offline";
+    recordApiStatus(false);
+  });
   document.addEventListener("visibilitychange", () => {
+    updateConnection();
     if (document.visibilityState === "visible") {
       updateDateLabels();
       handleBookingChange();
@@ -2098,7 +2180,7 @@ async function initialise() {
       await prepareAdminView();
     }
   } catch (error) {
-    setConnection("offline");
+    recordApiStatus(false);
     showToast("Unable to load the system", readableError(error), "error");
   }
 }
