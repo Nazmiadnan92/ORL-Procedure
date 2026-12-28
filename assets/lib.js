@@ -48,14 +48,16 @@ export function malaysiaDateValue(value = new Date()) {
   return `${values.year}-${values.month}-${values.day}`;
 }
 
-export function readyQueue(bookings) {
-  return bookings
-    .filter((booking) => booking.status === "READY")
-    .sort((a, b) => {
-      const first = new Date(a.ready_at ?? a.updated_at ?? a.booked_at).getTime();
-      const second = new Date(b.ready_at ?? b.updated_at ?? b.booked_at).getTime();
-      return second - first;
-    });
+export function bookingsForStatus(bookings, status) {
+  const rows = bookings.filter((booking) => booking.status === status);
+  if (status !== "READY") return rows;
+
+  // Bulk changes can give several bookings the same READY time.
+  return rows.sort((a, b) =>
+    Date.parse(a.ready_at ?? a.updated_at ?? a.booked_at) - Date.parse(b.ready_at ?? b.updated_at ?? b.booked_at)
+    || Date.parse(a.booked_at) - Date.parse(b.booked_at)
+    || a.id.localeCompare(b.id)
+  );
 }
 
 export function bookingRowClass(booking) {

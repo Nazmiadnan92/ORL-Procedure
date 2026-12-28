@@ -1,6 +1,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.81.1";
 import {
   bookingRowClass,
+  bookingsForStatus,
   filterBookings,
   formatDateTime,
   formatTime,
@@ -11,7 +12,7 @@ import {
   millisecondsUntilMalaysiaMidnight,
   normalizeBooking,
   readableError,
-} from "./lib.js?v=1.4.0";
+} from "./lib.js?v=1.4.1";
 
 const SUPABASE_URL = "https://wpssewipanzmsygmhior.supabase.co";
 const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_b8ZgFXg5fheb5WV-nIe5MQ_ZKRpquAt";
@@ -53,7 +54,6 @@ const state = {
   adminSummary: { total: 0, new_count: 0, ready_count: 0, done_count: 0, cancel_count: 0 },
   adminSearchQuery: "",
   adminSourceFilter: "All",
-  adminStatusFilter: "All",
   adminDateMode: "today",
   adminSelectedDate: malaysiaDateValue(),
   adminPage: 1,
@@ -124,7 +124,6 @@ const elements = {
   adminLogout: document.querySelector("#admin-logout"),
   adminSearch: document.querySelector("#admin-search"),
   adminSourceFilter: document.querySelector("#admin-source-filter"),
-  adminStatusFilter: document.querySelector("#admin-status-filter"),
   adminDateMode: document.querySelector("#admin-date-mode"),
   adminDatePicker: document.querySelector("#admin-date-picker"),
   adminDateFilter: document.querySelector("#admin-date-filter"),
@@ -508,6 +507,7 @@ async function fetchBookings({ silent = false } = {}) {
     "patient_source",
     "notes",
     "status",
+    "ready_at",
     "cancellation_requested",
     "revision",
     "booking_procedures(procedure_id,procedures(name,uses_bed))",
@@ -569,7 +569,7 @@ function renderBookings() {
 
   showListState("results");
   for (const [status, group] of staffGroups) {
-    const bookings = filtered.filter((booking) => booking.status === status);
+    const bookings = bookingsForStatus(filtered, status);
     group.body.replaceChildren(...bookings.map(createTableRow));
     group.cards.replaceChildren(...bookings.map(createBookingCard));
     setGroupCount(group, bookings.length);
@@ -847,7 +847,7 @@ async function loadAdminProcedureCatalog() {
 function adminPageContext() {
   return JSON.stringify([
     state.adminPage, state.adminSearchQuery, state.adminSourceFilter,
-    state.adminStatusFilter, state.adminDateMode, state.adminSelectedDate,
+    state.adminDateMode, state.adminSelectedDate,
   ]);
 }
 
@@ -874,7 +874,6 @@ async function fetchAdminBookings({ silent = false, resetPage = false } = {}) {
       p_page_size: state.adminPageSize,
       p_query: state.adminSearchQuery,
       p_source: state.adminSourceFilter,
-      p_status: state.adminStatusFilter,
       p_date: state.adminDateMode === "all" ? null : state.adminSelectedDate,
     });
     if (error) throw error;
@@ -1167,9 +1166,8 @@ function renderAdminBookings() {
 
   showAdminState("results");
   for (const [status, group] of adminGroups) {
-    const bookings = state.adminBookings.filter((booking) => booking.status === status);
+    const bookings = bookingsForStatus(state.adminBookings, status);
     group.body.replaceChildren(...bookings.map(createAdminRow));
-    group.section.hidden = state.adminStatusFilter !== "All" && state.adminStatusFilter !== status;
     setGroupCount(group, bookings.length);
   }
   updateAdminPagination();
@@ -1316,15 +1314,10 @@ async function saveBulkStatus(change, reason) {
 function moveAdminBookingRow(booking, row) {
   if (!row.isConnected) return;
   const destination = adminGroups.get(booking.status);
-  if (destination.section.hidden) {
-    row.remove();
-  } else {
-    // Respect the server's ordering within each status group.
-    const index = state.adminBookings.indexOf(booking);
-    const laterIds = new Set(state.adminBookings.slice(index + 1).map((item) => item.id));
-    const nextRow = [...destination.body.rows].find((item) => laterIds.has(item.dataset.bookingId));
-    destination.body.insertBefore(row, nextRow ?? null);
-  }
+  const bookings = bookingsForStatus(state.adminBookings, booking.status);
+  const nextId = bookings[bookings.indexOf(booking) + 1]?.id;
+  const nextRow = [...destination.body.rows].find((item) => item.dataset.bookingId === nextId);
+  destination.body.insertBefore(row, nextRow ?? null);
   for (const group of adminGroups.values()) {
     setGroupCount(group, group.body.rows.length);
   }
@@ -2081,10 +2074,6 @@ function bindEvents() {
   });
   elements.adminSourceFilter.addEventListener("change", () => {
     state.adminSourceFilter = elements.adminSourceFilter.value;
-    fetchAdminBookings({ silent: true, resetPage: true });
-  });
-  elements.adminStatusFilter.addEventListener("change", () => {
-    state.adminStatusFilter = elements.adminStatusFilter.value;
     fetchAdminBookings({ silent: true, resetPage: true });
   });
   elements.adminDateMode.addEventListener("change", () => {

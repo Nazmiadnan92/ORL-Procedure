@@ -11,7 +11,7 @@ import {
   malaysiaDateValue,
   monthlyStatistics,
   normalizeBooking,
-  readyQueue,
+  bookingsForStatus,
   readableError,
 } from "../assets/lib.js";
 
@@ -74,14 +74,31 @@ test("formats timestamps in Malaysia as dd/mm/yy hh:mm", () => {
   assert.equal(formatDateTime("2026-09-23T17:19:25.000Z"), "24/09/26 01:19");
 });
 
-test("builds the READY queue with the latest patient first", () => {
+test("orders READY by time marked ready, retaining the order of other groups", () => {
   const bookings = [
     { ...base, id: "late", status: "READY", ready_at: "2026-11-21T08:00:00Z" },
     { ...base, id: "ignored", status: "NEW", ready_at: null },
     { ...base, id: "early", status: "READY", ready_at: "2026-11-21T07:30:00Z" },
   ];
-  assert.deepEqual(readyQueue(bookings).map((booking) => booking.id), ["late", "early"]);
+  bookings[2].updated_at = "2026-11-21T09:30:00Z";
+  const ids = (status) => bookingsForStatus(bookings, status).map((booking) => booking.id);
+  assert.deepEqual(ids("READY"), ["early", "late"]);
+  assert.deepEqual(ids("NEW"), ["ignored"]);
+  assert.equal(bookings[0].id, "late");
   assert.equal(formatHourMinute("2026-11-21T07:30:00Z"), "15:30");
+});
+
+test("bulk READY ties use booking time then id, and rejoining goes to the back", () => {
+  const batch = { ...base, status: "READY", ready_at: "2026-11-21T08:00:00Z" };
+  const records = [
+    { ...batch, id: "a", booked_at: "2026-11-21T07:45:00Z" },
+    { ...batch, id: "c", booked_at: "2026-11-21T07:00:00Z" },
+    { ...batch, id: "b", booked_at: "2026-11-21T07:00:00Z" },
+  ];
+  const queue = () => bookingsForStatus(records, "READY").map((row) => row.id);
+  assert.deepEqual(queue(), ["b", "c", "a"]);
+  records[2].ready_at = "2026-11-21T08:10:00Z";
+  assert.deepEqual(queue(), ["c", "a", "b"]);
 });
 
 test("returns a useful network error", () => {
