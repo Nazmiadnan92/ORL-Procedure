@@ -36,6 +36,7 @@ const state = {
   searchQuery: "",
   pendingRequestId: null,
   listLoaded: false,
+  listDay: "",
   listRequestId: 0,
   realtimeChannel: null,
   realtimeStatus: "connecting",
@@ -102,7 +103,6 @@ const elements = {
   bookingSearch: document.querySelector("#booking-search"),
   filterButtons: document.querySelectorAll("[data-filter]"),
   refreshButton: document.querySelector("#refresh-button"),
-  retryList: document.querySelector("#retry-list"),
   connectionPill: document.querySelector("#connection-pill"),
   connectionLabel: document.querySelector("#connection-label"),
   lastUpdated: document.querySelector("#last-updated"),
@@ -128,7 +128,6 @@ const elements = {
   adminDatePicker: document.querySelector("#admin-date-picker"),
   adminDateFilter: document.querySelector("#admin-date-filter"),
   adminRefresh: document.querySelector("#admin-refresh"),
-  adminRetry: document.querySelector("#admin-retry"),
   adminLoading: document.querySelector("#admin-loading"),
   adminError: document.querySelector("#admin-error"),
   adminEmpty: document.querySelector("#admin-empty"),
@@ -180,6 +179,61 @@ const elements = {
   procedureStatsList: document.querySelector("#procedure-stats-list"),
 };
 
+const matchingCount = document.querySelector("#matching-count");
+const readyJump = document.querySelector("#ready-jump");
+const readyPlain = document.querySelector("#ready-plain");
+const staffFeedback = createSummaryFeedback("staff", elements.lastUpdated);
+const adminFeedback = createSummaryFeedback("admin", elements.adminLastUpdated);
+
+// Keep the last successful snapshot separate from the in-flight request.
+function createSummaryFeedback(view, time) {
+  const root = document.querySelector("#" + view + "-overview");
+  const status = root.querySelector(".overview-status");
+  const retry = root.querySelector(".overview-retry");
+  const counts = root.querySelectorAll("strong");
+  let confirmed = null;
+  let warning = "";
+
+  function setPhase(phase, previous = false) {
+    const loading = phase === "loading";
+    root.dataset.phase = phase;
+    root.setAttribute("aria-busy", String(loading));
+    time.parentElement.hidden = !confirmed || (loading && !warning);
+    retry.hidden = !warning;
+    retry.disabled = loading;
+    if (loading || !confirmed) counts.forEach(count => { count.textContent = "—"; });
+    if (confirmed && phase === "failed") {
+      counts.forEach((count, index) => { count.textContent = confirmed.counts[index]; });
+      time.textContent = previous ? formatDateTime(confirmed.at) : formatTime(confirmed.at);
+    }
+    status.textContent = warning || (loading ? "Loading…" : "");
+  }
+
+  return {
+    retry,
+    get isConfirmed() { return root.dataset.phase === "confirmed"; },
+    loading: () => setPhase("loading"),
+    failed(previous) {
+      warning = previous ? "Refresh failed · Previous results" : "Refresh failed";
+      setPhase("failed", previous);
+    },
+    reset() {
+      confirmed = null;
+      warning = "";
+      time.textContent = "";
+      setPhase("loading");
+    },
+    confirm() {
+      warning = "";
+      const at = new Date();
+      confirmed = { counts: Array.from(counts, count => count.textContent), at };
+      time.dateTime = at.toISOString();
+      time.textContent = formatTime(at);
+      setPhase("confirmed");
+    },
+  };
+}
+
 const staffGroups = createStatusGroups(elements.bookingResults, elements.staffGroupTemplate, STAFF_STATUS_ORDER);
 const adminGroups = createStatusGroups(elements.adminGroupsRoot, elements.adminGroupTemplate, ADMIN_STATUS_ORDER);
 
@@ -194,6 +248,7 @@ function createStatusGroups(container, template, order) {
 
     const heading = document.createElement(collapsible ? "summary" : "h2");
     heading.className = "booking-status-heading";
+    if (status === "READY" && template === elements.staffGroupTemplate) heading.tabIndex = -1;
     const title = document.createElement("span");
     title.className = "booking-status-title";
     title.textContent = status;
@@ -209,10 +264,10 @@ function createStatusGroups(container, template, order) {
     const cards = content.querySelector(".booking-cards");
     const empty = document.createElement("p");
     empty.className = "booking-status-empty";
-    empty.textContent = `No ${status.toLowerCase()} bookings`;
+    empty.textContent = `No ${status.toLowerCase()} bookings` + (template === elements.adminGroupTemplate ? " on this page" : "");
     section.append(heading, content, empty);
     container.append(section);
-    const group = { section, count, content, body, cards, empty };
+    const group = { section, heading, count, content, body, cards, empty };
     groups.set(status, group);
     const toolbar = content.querySelector(".bulk-toolbar");
     if (toolbar) bindBulkGroup(group, status, toolbar);
@@ -222,8 +277,9 @@ function createStatusGroups(container, template, order) {
 }
 
 function setGroupCount(group, count) {
-  group.count.textContent = String(count);
-  group.count.setAttribute("aria-label", `${count} bookings displayed`);
+  const scope = group.bulk ? " on this page" : "";
+  group.count.textContent = count + scope;
+  group.count.setAttribute("aria-label", count + (count === 1 ? " booking" : " bookings") + scope);
   group.content.hidden = count === 0;
   group.empty.hidden = count !== 0;
   if (group.bulk) updateBulkControls(group);
@@ -494,8 +550,10 @@ function setSubmitting(isSubmitting) {
 
 async function fetchBookings({ silent = false } = {}) {
   const requestId = ++state.listRequestId;
-  if (!silent) showListState("loading");
   elements.refreshButton.classList.add("loading");
+  staffFeedback.loading();
+  renderFilterSummary();
+  if (!silent && !state.listLoaded) showListState("loading");
 
   const columns = [
     "id",
@@ -514,33 +572,41 @@ async function fetchBookings({ silent = false } = {}) {
   ].join(",");
 
   const today = malaysiaTodayBounds();
-  const { data, error } = await supabase
-    .from("bookings")
-    .select(columns)
-    .gte("booked_at", today.start)
-    .lt("booked_at", today.end)
-    .order("booked_at", { ascending: false });
-  if (requestId !== state.listRequestId) return;
-  elements.refreshButton.classList.remove("loading");
-
-  if (error) {
-    if (!state.listLoaded) showListState("error");
+  try {
+    const { data, error } = await supabase
+      .from("bookings")
+      .select(columns)
+      .gte("booked_at", today.start)
+      .lt("booked_at", today.end)
+      .order("booked_at", { ascending: false });
+    if (requestId !== state.listRequestId) return;
+    if (error) throw error;
+    if (!Array.isArray(data)) throw new Error("Missing booking list");
+    state.bookings = data.filter(item => STAFF_STATUS_ORDER.includes(item.status)).map(normalizeBooking);
+    state.listDay = today.start;
+    state.listLoaded = true;
+    recordApiStatus(true);
+    updateSummary();
+    elements.refreshButton.classList.remove("loading");
+    staffFeedback.confirm();
+    renderBookings();
+  } catch {
+    if (requestId !== state.listRequestId) return;
     recordApiStatus(false);
-    return;
+    elements.refreshButton.classList.remove("loading");
+    staffFeedback.failed(state.listDay && state.listDay !== today.start);
+    if (state.listLoaded) {
+      renderFilterSummary(filterBookings(state.bookings, state.searchQuery, state.activeFilter));
+    } else {
+      showListState("error");
+    }
   }
-
-  recordApiStatus(true);
-  state.bookings = (data ?? []).filter((record) => STAFF_STATUS_ORDER.includes(record.status)).map(normalizeBooking);
-  state.listLoaded = true;
-  updateSummary();
-  renderBookings();
-  elements.lastUpdated.textContent = formatTime(new Date());
 }
 
 function updateSummary() {
   const total = state.bookings.length;
   const clinic = state.bookings.filter((booking) => booking.patient_source === "Clinic").length;
-  const ward = total - clinic;
+  const ward = state.bookings.filter(booking => booking.patient_source === "Ward").length;
   elements.totalCount.textContent = String(total);
   elements.clinicCount.textContent = String(clinic);
   elements.wardCount.textContent = String(ward);
@@ -556,8 +622,22 @@ function showListState(kind) {
   elements.bookingResults.hidden = kind !== "results";
 }
 
+function renderFilterSummary(filtered = []) {
+  const loading = elements.refreshButton.classList.contains("loading") || !state.listLoaded;
+  const count = filtered.length;
+  const ready = filtered.filter(row => row.status === "READY").length;
+  const canJump = !loading && ready > 0;
+  matchingCount.textContent = loading ? "— matching bookings" : count + (count === 1 ? " matching booking" : " matching bookings");
+  readyJump.hidden = !canJump;
+  readyPlain.hidden = canJump;
+  if (canJump) readyJump.textContent = ready + " ready";
+  else readyPlain.textContent = loading ? "— ready" : "0 ready";
+}
+
 function renderBookings() {
+  if (!state.listLoaded) return;
   const filtered = filterBookings(state.bookings, state.searchQuery, state.activeFilter);
+  renderFilterSummary(filtered);
   if (!state.bookings.length) {
     showListState("empty");
     return;
@@ -738,6 +818,12 @@ async function prepareAdminView() {
 }
 
 function showAdminLogin() {
+  window.clearTimeout(state.adminQueryTimer);
+  state.adminRequestId += 1;
+  state.adminLoaded = false;
+  state.adminPageContext = "";
+  adminFeedback.reset();
+  elements.adminRefresh.classList.remove("loading");
   elements.adminLoginPanel.hidden = false;
   elements.adminDashboard.hidden = true;
   state.cancellationRequestId += 1;
@@ -861,11 +947,13 @@ async function fetchAdminBookings({ silent = false, resetPage = false } = {}) {
       resetPage = true;
     }
   }
+  window.clearTimeout(state.adminQueryTimer);
   if (resetPage) state.adminPage = 1;
   const context = adminPageContext();
   if (context !== state.adminPageContext) clearBulkSelections();
   const requestId = ++state.adminRequestId;
-  if (!silent) showAdminState("loading");
+  adminFeedback.loading();
+  if (!silent || context !== state.adminPageContext) showAdminState("loading");
   elements.adminRefresh.classList.add("loading");
 
   try {
@@ -881,8 +969,17 @@ async function fetchAdminBookings({ silent = false, resetPage = false } = {}) {
     if (!state.adminProcedures.length) await loadAdminProcedureCatalog();
     if (requestId !== state.adminRequestId || !state.adminVerified || context !== adminPageContext()) return;
 
+    // Older servers returned date-wide totals even for a filtered page.
+    const summary = data?.summary;
+    const count = data?.filtered_count;
+    const statuses = [summary?.new_count, summary?.ready_count, summary?.done_count, summary?.cancel_count];
+    if (!Array.isArray(data?.records) || !Number.isSafeInteger(count) || summary?.total !== count
+      || !statuses.every(n => Number.isSafeInteger(n) && n >= 0)
+      || statuses.reduce((total, n) => total + n, 0) !== count) {
+      throw new Error("Incomplete booking summary");
+    }
     recordApiStatus(true);
-    state.adminFilteredCount = Number(data?.filtered_count ?? 0);
+    state.adminFilteredCount = count;
     const totalPages = Math.max(1, Math.ceil(state.adminFilteredCount / state.adminPageSize));
     if (state.adminPage > totalPages) {
       state.adminPage = totalPages;
@@ -890,22 +987,18 @@ async function fetchAdminBookings({ silent = false, resetPage = false } = {}) {
     }
     state.adminBookings = (data?.records ?? []).map(normalizeBooking);
     state.adminPageContext = context;
-    state.adminSummary = {
-      total: Number(data?.summary?.total ?? 0),
-      new_count: Number(data?.summary?.new_count ?? 0),
-      ready_count: Number(data?.summary?.ready_count ?? 0),
-      done_count: Number(data?.summary?.done_count ?? 0),
-      cancel_count: Number(data?.summary?.cancel_count ?? 0),
-    };
+    state.adminSummary = summary;
     state.adminLoaded = true;
     updateAdminSummary();
     renderAdminBookings();
-    elements.adminLastUpdated.textContent = formatTime(new Date());
+    adminFeedback.confirm();
   } catch (error) {
-    if (requestId !== state.adminRequestId) return;
+    if (requestId !== state.adminRequestId || !state.adminVerified || context !== adminPageContext()) return;
     recordApiStatus(false);
-    if (!state.adminLoaded) showAdminState("error");
-    showToast("Unable to load Admin records", readableError(error), "error");
+    const previous = state.adminLoaded && context !== state.adminPageContext;
+    adminFeedback.failed(previous);
+    if (!state.adminLoaded || previous) showAdminState("error");
+    else if (!elements.adminLoading.hidden || !elements.adminError.hidden) renderAdminBookings();
   } finally {
     if (requestId === state.adminRequestId) elements.adminRefresh.classList.remove("loading");
   }
@@ -1155,7 +1248,10 @@ function showAdminState(kind) {
 }
 
 function renderAdminBookings() {
-  if (state.adminSummary.total === 0) {
+  if (!state.adminBookings.length) {
+    for (const group of adminGroups.values()) setGroupCount(group, 0);
+  }
+  if (state.adminSummary.total === 0 && !state.adminSearchQuery.trim() && state.adminSourceFilter === "All") {
     showAdminState("empty");
     return;
   }
@@ -1664,13 +1760,13 @@ async function updateAdminBooking(bookingId, patch, row) {
   controls.forEach((control) => { control.disabled = false; });
   updateBulkControls(adminGroups.get(previousStatus));
 
-  if (patch.status && previousStatus !== patch.status) {
+  if (patch.status && previousStatus !== patch.status && state.adminPageContext === adminPageContext()
+    && adminFeedback.isConfirmed) {
     const summaryKey = { NEW: "new_count", READY: "ready_count", DONE: "done_count", CANCEL: "cancel_count" };
     state.adminSummary[summaryKey[previousStatus]] = Math.max(0, state.adminSummary[summaryKey[previousStatus]] - 1);
     state.adminSummary[summaryKey[patch.status]] += 1;
     updateAdminSummary();
   }
-  elements.adminLastUpdated.textContent = formatTime(new Date());
   handleBookingChange();
   showToast("Changes saved", "The booking has been updated.");
   return true;
@@ -2025,12 +2121,20 @@ function bindEvents() {
   elements.filterButtons.forEach((button) => {
     button.addEventListener("click", () => {
       state.activeFilter = button.dataset.filter;
-      elements.filterButtons.forEach((item) => item.classList.toggle("active", item === button));
+      elements.filterButtons.forEach(item => {
+        item.classList.toggle("active", item === button);
+        item.setAttribute("aria-pressed", String(item === button));
+      });
       renderBookings();
     });
   });
+  readyJump.addEventListener("click", () => {
+    const target = staffGroups.get("READY").heading;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "start", behavior: "instant" });
+  });
+  staffFeedback.retry.addEventListener("click", () => fetchBookings({ silent: state.listLoaded }));
   elements.refreshButton.addEventListener("click", () => fetchBookings({ silent: state.listLoaded }));
-  elements.retryList.addEventListener("click", () => fetchBookings());
   elements.adminLoginForm.addEventListener("submit", handleAdminLogin);
   elements.togglePassword.addEventListener("click", () => {
     const showing = elements.adminPassword.type === "text";
@@ -2069,6 +2173,7 @@ function bindEvents() {
   elements.adminSearch.addEventListener("input", () => {
     state.adminSearchQuery = elements.adminSearch.value;
     if (state.adminPageContext !== adminPageContext()) clearBulkSelections();
+    adminFeedback.loading();
     window.clearTimeout(state.adminQueryTimer);
     state.adminQueryTimer = window.setTimeout(() => fetchAdminBookings({ silent: true, resetPage: true }), 320);
   });
@@ -2106,7 +2211,7 @@ function bindEvents() {
     fetchAdminBookings({ silent: state.adminLoaded });
     state.statsVersion += 1;
   });
-  elements.adminRetry.addEventListener("click", () => fetchAdminBookings());
+  adminFeedback.retry.addEventListener("click", () => fetchAdminBookings({ silent: state.adminLoaded }));
   elements.confirmDelete.addEventListener("click", (event) => {
     event.preventDefault();
     deleteAdminBooking();

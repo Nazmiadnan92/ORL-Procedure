@@ -840,14 +840,101 @@ h1 {
   to { transform: rotate(360deg); }
 }
 
-.summary-cards {
+.booking-overview {
+  min-width: 0;
+  max-width: 100%;
+}
+
+#staff-overview {
+  width: min(100%, 328px);
+}
+
+.overview-heading,
+.overview-feedback {
   display: flex;
-  align-items: stretch;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  font-size: 0.8125rem;
+  color: var(--form-muted);
+}
+
+.overview-heading {
+  justify-content: space-between;
+  margin-bottom: 7px;
+}
+
+.overview-heading p {
+  margin: 0;
+  color: var(--ink);
+  font-size: 0.875rem;
+  font-weight: 700;
+}
+
+.overview-feedback {
+  align-items: center;
+  justify-content: flex-end;
+  min-height: 30px;
+  padding-top: 3px;
+}
+
+.overview-time:not([hidden]) + .overview-status:not(:empty)::before,
+.overview-retry::before {
+  content: "·";
+  margin-right: 7px;
+}
+
+.overview-feedback:has(.overview-retry:not([hidden])) .overview-status {
+  color: #a32733;
+  font-weight: 600;
+}
+
+.overview-retry,
+.ready-link {
+  min-height: 44px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: var(--teal-dark);
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.overview-retry {
+  margin-block: -9px;
+}
+
+.overview-retry::before {
+  display: inline-block;
+  color: var(--form-muted);
+}
+
+.filtered-counts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  min-height: 44px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--soft-line);
+  font-size: 0.875rem;
+  color: var(--form-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.group-ready .booking-status-heading {
+  scroll-margin-top: 94px;
+}
+
+.summary-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
 
 .summary-cards > div {
-  min-width: 93px;
+  min-width: 0;
   padding: 11px 14px;
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -1290,13 +1377,6 @@ tr.row-ward-bed td.procedure-cell,
   display: none;
 }
 
-.last-updated {
-  margin: 13px 3px 0;
-  color: var(--muted);
-  font-size: 0.74rem;
-  text-align: right;
-}
-
 .admin-login-shell {
   display: grid;
   min-height: calc(100vh - 210px);
@@ -1441,11 +1521,14 @@ tr.row-ward-bed td.procedure-cell,
   font-size: 0.78rem;
 }
 
+#admin-overview {
+  margin-bottom: 8px;
+}
+
 .admin-summary {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 10px;
-  margin-bottom: 17px;
 }
 
 .admin-summary > div {
@@ -2673,13 +2756,16 @@ tr.row-ward-bed td.procedure-cell,
     min-height: 52px;
   }
 
-  .summary-cards {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
+  .overview-feedback {
+    font-size: 0.75rem;
+  }
+
+  #staff-overview {
+    width: 100%;
   }
 
   .summary-cards > div {
-    min-width: 0;
+    padding: 9px 10px;
   }
 
   .list-toolbar {
@@ -2781,10 +2867,6 @@ tr.row-ward-bed td.procedure-cell,
 
   .card-procedure {
     border-top: 1px solid rgb(220 228 226 / 70%);
-  }
-
-  .last-updated {
-    text-align: center;
   }
 
   .toast-region {
